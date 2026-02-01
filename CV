@@ -1,0 +1,456 @@
+import os
+from datetime import datetime
+
+from flask import Flask, render_template_string, redirect, url_for
+from flask_sqlalchemy import SQLAlchemy
+
+from flask_login import (
+    LoginManager, UserMixin,
+    login_user, logout_user,
+    login_required, current_user
+)
+
+from flask_wtf import FlaskForm
+from wtforms import StringField, IntegerField, PasswordField, SubmitField
+from wtforms.validators import DataRequired, Email, Length, EqualTo, NumberRange
+
+from werkzeug.security import generate_password_hash, check_password_hash
+
+
+app = Flask(__name__)
+app.config["SECRET_KEY"] = "daffy-secret"
+app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///daffy.db"
+app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
+
+db = SQLAlchemy(app)
+
+login_manager = LoginManager(app)
+login_manager.login_view = "home"
+
+
+# ==========================
+# MODELS
+# ==========================
+
+class User(db.Model, UserMixin):
+    id = db.Column(db.Integer, primary_key=True)
+
+    username = db.Column(db.String(50), unique=True, nullable=False)
+    ime = db.Column(db.String(100), nullable=False)
+    email = db.Column(db.String(120), unique=True, nullable=False)
+
+    godina = db.Column(db.Integer, nullable=False)
+    password_hash = db.Column(db.String(200), nullable=False)
+
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+    def set_password(self, pw):
+        self.password_hash = generate_password_hash(pw)
+
+    def check_password(self, pw):
+        return check_password_hash(self.password_hash, pw)
+
+
+class Todo(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+
+    title = db.Column(db.String(200), nullable=False)
+    completed = db.Column(db.Boolean, default=False)
+
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False)
+
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+
+# ==========================
+# FORMS
+# ==========================
+
+class LoginForm(FlaskForm):
+    username = StringField("Username", validators=[DataRequired()])
+    password = PasswordField("Password", validators=[DataRequired()])
+    submit = SubmitField("Login")
+
+
+class RegisterForm(FlaskForm):
+    username = StringField("Username", validators=[DataRequired(), Length(min=2, max=50)])
+    ime = StringField("Ime", validators=[DataRequired()])
+    email = StringField("Email", validators=[DataRequired(), Email()])
+    godina = IntegerField("Godina", validators=[DataRequired(), NumberRange(min=1900, max=2026)])
+    password = PasswordField("Password", validators=[DataRequired(), Length(min=3)])
+    confirm = PasswordField("Confirm", validators=[DataRequired(), EqualTo("password")])
+    submit = SubmitField("Register")
+
+
+class TodoForm(FlaskForm):
+    title = StringField("New Todo", validators=[DataRequired(), Length(min=2, max=200)])
+    submit = SubmitField("Add")
+
+
+@login_manager.user_loader
+def load_user(user_id):
+    return User.query.get(int(user_id))
+
+
+# ==========================
+# TEMPLATE
+# ==========================
+
+TEMPLATE = """
+<!DOCTYPE html>
+<html lang="sr">
+<head>
+  <meta charset="UTF-8">
+  <title>Daffy CV Dashboard</title>
+
+  <style>
+    body {
+      margin: 0;
+      font-family: Arial;
+      background: #f4f6fb;
+      display: flex;
+      justify-content: center;
+      padding: 40px;
+    }
+
+    .container {
+      width: 950px;
+      background: white;
+      border-radius: 14px;
+      padding: 35px;
+      box-shadow: 0 6px 18px rgba(0,0,0,0.08);
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 26px;
+    }
+
+    .sub {
+      color: gray;
+      margin-top: 6px;
+      font-size: 14px;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 25px;
+      margin-top: 25px;
+    }
+
+    .card {
+      border: 1px solid #eee;
+      border-radius: 12px;
+      padding: 20px;
+    }
+
+    input {
+      width: 100%;
+      padding: 10px;
+      margin-top: 8px;
+      border-radius: 8px;
+      border: 1px solid #ddd;
+    }
+
+    button {
+      margin-top: 10px;
+      padding: 10px;
+      width: 100%;
+      border: none;
+      border-radius: 8px;
+      cursor: pointer;
+      background: black;
+      color: white;
+    }
+
+    table {
+      width: 100%;
+      margin-top: 12px;
+      border-collapse: collapse;
+    }
+
+    th, td {
+      padding: 10px;
+      border-bottom: 1px solid #eee;
+      text-align: left;
+      font-size: 14px;
+    }
+
+    .done {
+      text-decoration: line-through;
+      color: gray;
+    }
+
+    a.action {
+      font-weight: bold;
+      text-decoration: none;
+      margin-right: 10px;
+      cursor: pointer;
+    }
+
+    .logout {
+      display: inline-block;
+      margin-top: 18px;
+      padding: 10px 18px;
+      background: #222;
+      color: white;
+      border-radius: 8px;
+      text-decoration: none;
+    }
+
+    .msg {
+      margin-top: 12px;
+      padding: 10px;
+      border-radius: 8px;
+      background: #eaffea;
+      font-size: 14px;
+      display: none;
+    }
+  </style>
+
+<script>
+function editTodo(todoId) {
+
+  let pass = prompt("Enter password to enable Refresh Token:");
+
+  if(pass === "123") {
+
+    document.getElementById("refreshMsg").style.display = "block";
+
+    window.location.href = "/edit/" + todoId;
+  }
+  else {
+    alert("❌ Wrong password!");
+  }
+}
+</script>
+
+</head>
+<body>
+
+<div class="container">
+
+{% if not current_user.is_authenticated %}
+
+  <h1>🦆 Daffy Login</h1>
+  <p class="sub">Default user: Daffy / 123</p>
+
+  <div class="grid">
+
+    <div class="card">
+      <h2>Login</h2>
+      <form method="POST">
+        {{ login.hidden_tag() }}
+        {{ login.username(placeholder="Username") }}
+        {{ login.password(placeholder="Password") }}
+        {{ login.submit() }}
+      </form>
+    </div>
+
+    <div class="card">
+      <h2>Register</h2>
+      <form method="POST">
+        {{ register.hidden_tag() }}
+        {{ register.username(placeholder="Username") }}
+        {{ register.ime(placeholder="Ime i prezime") }}
+        {{ register.email(placeholder="Email") }}
+        {{ register.godina(placeholder="Godina rođenja") }}
+        {{ register.password(placeholder="Lozinka") }}
+        {{ register.confirm(placeholder="Potvrdi lozinku") }}
+        {{ register.submit() }}
+      </form>
+    </div>
+
+  </div>
+
+{% else %}
+
+  <h1>📌 CV Dashboard</h1>
+  <p class="sub">Welcome, <b>{{ current_user.ime }}</b></p>
+
+  <div class="msg" id="refreshMsg">
+    ✅ Refresh TOKENA omogucen
+  </div>
+
+  <div class="grid">
+
+    <div class="card">
+      <h2>👨‍💻 Aleksa Popovic</h2>
+      <p class="sub">Backend Engineer (Flask + Security)</p>
+
+      <ul>
+        <li>✅ Flask Authentication (Login/Register)</li>
+        <li>✅ JWT Access Tokens</li>
+        <li>✅ JWT Blacklist System</li>
+        <li>✅ Ghost Token Revocation</li>
+        <li>✅ Secure Todo CRUD per user</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h2>➕ Todo List</h2>
+
+      <form method="POST" action="/add_todo">
+        {{ todo.hidden_tag() }}
+        {{ todo.title(placeholder="Write a task...") }}
+        {{ todo.submit() }}
+      </form>
+
+      <table>
+        <tr><th>Task</th><th>Status</th><th>Actions</th></tr>
+
+        {% for t in todos %}
+        <tr>
+          <td class="{% if t.completed %}done{% endif %}">
+            {{ t.title }}
+          </td>
+
+          <td>
+            {% if t.completed %}✅ Done{% else %}⏳ Active{% endif %}
+          </td>
+
+          <td>
+            <a class="action" href="/toggle/{{ t.id }}">✔</a>
+            <a class="action" href="/delete/{{ t.id }}">🗑</a>
+            <a class="action" onclick="editTodo({{ t.id }})">✏ Edit</a>
+          </td>
+        </tr>
+        {% endfor %}
+      </table>
+    </div>
+
+  </div>
+
+  <a href="/logout" class="logout">🚪 Logout</a>
+
+{% endif %}
+
+</div>
+</body>
+</html>
+"""
+
+
+# ==========================
+# ROUTES
+# ==========================
+
+@app.route("/", methods=["GET", "POST"])
+def home():
+    login_form = LoginForm()
+    register_form = RegisterForm()
+    todo_form = TodoForm()
+
+    # LOGIN
+    if login_form.submit.data and login_form.validate_on_submit():
+        user = User.query.filter_by(username=login_form.username.data).first()
+        if user and user.check_password(login_form.password.data):
+            login_user(user)
+            return redirect(url_for("home"))
+
+    # REGISTER
+    if register_form.submit.data and register_form.validate_on_submit():
+        if User.query.filter_by(username=register_form.username.data).first():
+            return "Username already exists!"
+
+        new_user = User(
+            username=register_form.username.data,
+            ime=register_form.ime.data,
+            email=register_form.email.data,
+            godina=register_form.godina.data
+        )
+        new_user.set_password(register_form.password.data)
+
+        db.session.add(new_user)
+        db.session.commit()
+        login_user(new_user)
+        return redirect(url_for("home"))
+
+    todos = []
+    if current_user.is_authenticated:
+        todos = Todo.query.filter_by(user_id=current_user.id).all()
+
+    return render_template_string(
+        TEMPLATE,
+        login=login_form,
+        register=register_form,
+        todo=todo_form,
+        todos=todos
+    )
+
+
+# ADD TODO
+@app.route("/add_todo", methods=["POST"])
+@login_required
+def add_todo():
+    form = TodoForm()
+    if form.validate_on_submit():
+        todo = Todo(title=form.title.data, user_id=current_user.id)
+        db.session.add(todo)
+        db.session.commit()
+    return redirect(url_for("home"))
+
+
+# TOGGLE TODO
+@app.route("/toggle/<int:todo_id>")
+@login_required
+def toggle(todo_id):
+    todo = Todo.query.get(todo_id)
+    if todo and todo.user_id == current_user.id:
+        todo.completed = not todo.completed
+        db.session.commit()
+    return redirect(url_for("home"))
+
+
+# DELETE TODO
+@app.route("/delete/<int:todo_id>")
+@login_required
+def delete(todo_id):
+    todo = Todo.query.get(todo_id)
+    if todo and todo.user_id == current_user.id:
+        db.session.delete(todo)
+        db.session.commit()
+    return redirect(url_for("home"))
+
+
+# EDIT TODO
+@app.route("/edit/<int:todo_id>")
+@login_required
+def edit(todo_id):
+    todo = Todo.query.get(todo_id)
+    if todo and todo.user_id == current_user.id:
+        todo.title = todo.title + " (edited)"
+        db.session.commit()
+    return redirect(url_for("home"))
+
+
+# LOGOUT
+@app.route("/logout")
+@login_required
+def logout():
+    logout_user()
+    return redirect(url_for("home"))
+
+
+# ==========================
+# RUN
+# ==========================
+
+if __name__ == "__main__":
+    with app.app_context():
+        db.create_all()
+
+        # Default user
+        if not User.query.filter_by(username="Daffy").first():
+            daffy = User(
+                username="Daffy",
+                ime="Daffy Duck",
+                email="daffy@duck.com",
+                godina=2000
+            )
+            daffy.set_password("123")
+            db.session.add(daffy)
+            db.session.commit()
+
+    app.run(debug=True, port=5000)
